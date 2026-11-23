@@ -68,15 +68,20 @@ class _LaunchGateState extends State<LaunchGate> {
   }
 
   Future<void> _signOut() async {
+    await _auth.signOut();
+    if (mounted) await _leaveAccount();
+  }
+
+  /// Dọn mọi thứ của tài khoản vừa đăng xuất hoặc vừa bị xóa khỏi máy rồi về
+  /// màn đăng nhập.
+  Future<void> _leaveAccount() async {
     final cubit = context.read<LedgerCubit>();
     final budgets = context.read<BudgetCubit>();
-    await _auth.signOut();
-    if (!mounted) return;
     cubit.reset();
     budgets.reset();
     // Nháp thuộc về người vừa đăng xuất, không để lại cho tài khoản sau.
     await getIt<DraftStore>().clear();
-    setState(() => _step = _Step.login);
+    if (mounted) setState(() => _step = _Step.login);
   }
 
   @override
@@ -101,7 +106,10 @@ class _LaunchGateState extends State<LaunchGate> {
           buildWhen: (before, after) => before.needsName != after.needsName,
           builder: (context, state) => state.needsName
               ? NameSetupScreen(onSubmit: context.read<LedgerCubit>().renameMe)
-              : HomeScreen(onSignOut: _signOut),
+              : HomeScreen(
+                  onSignOut: _signOut,
+                  onAccountDeleted: _leaveAccount,
+                ),
         ),
       },
     );

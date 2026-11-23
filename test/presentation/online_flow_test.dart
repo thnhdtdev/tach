@@ -62,6 +62,18 @@ class _GuestAuth implements AuthService {
 
   @override
   Future<void> signOut() async => signedIn = false;
+
+  var deleted = false;
+
+  /// Lý do máy chủ từ chối xóa tài khoản; `null` là xóa được.
+  String? deleteRefusal;
+
+  @override
+  Future<void> deleteAccount() async {
+    if (deleteRefusal != null) throw AccountException(deleteRefusal!);
+    deleted = true;
+    signedIn = false;
+  }
 }
 
 class _NewAccountServer extends SampleGroupRepository {
@@ -331,4 +343,45 @@ void main() {
     expect(find.textContaining('Đã liên kết'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
   });
+  testWidgets(
+    'xóa tài khoản: hỏi lại, máy chủ từ chối thì báo, xóa được thì về đăng nhập',
+    (tester) async {
+      await _launch(tester, signedIn: true);
+      _server.name = 'Dat';
+      await tester.pumpWidget(const TachApp());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Hồ sơ'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Xóa tài khoản'), 200);
+    await tester.ensureVisible(find.text('Xóa tài khoản'));
+    await tester.pumpAndSettle();
+      await tester.tap(find.text('Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      expect(find.text('Xóa tài khoản?'), findsOneWidget);
+      await tester.tap(find.text('Giữ tài khoản'));
+      await tester.pumpAndSettle();
+      expect(_auth.deleted, isFalse);
+
+      _auth.deleteRefusal = 'Máy chủ chưa xóa được tài khoản. Thử lại sau nhé.';
+      await tester.tap(find.text('Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Máy chủ chưa xóa được'), findsOneWidget);
+      expect(find.text('Hồ sơ'), findsOneWidget);
+      expect(_auth.deleted, isFalse);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      _auth.deleteRefusal = null;
+      await tester.tap(find.text('Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      expect(_auth.deleted, isTrue);
+      expect(find.text('Hồ sơ'), findsNothing);
+      expect(find.text('Bắt đầu dùng thử'), findsOneWidget);
+    },
+  );
 }

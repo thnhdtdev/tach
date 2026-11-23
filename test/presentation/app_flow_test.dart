@@ -683,6 +683,27 @@ void main() {
     },
   );
 
+  testWidgets('xóa tài khoản khi còn nợ trong nhóm: báo lý do, không xóa', (
+    tester,
+  ) async {
+    await _launch(tester);
+    await _signIn(tester);
+
+    await tester.tap(find.byTooltip('Hồ sơ'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Xóa tài khoản'), 200);
+    await tester.ensureVisible(find.text('Xóa tài khoản'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xóa tài khoản'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Chưa xóa tài khoản được'), findsOneWidget);
+    expect(find.textContaining('chưa sòng phẳng ở Trọ 12'), findsOneWidget);
+    await tester.tap(find.text('Đã hiểu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hồ sơ'), findsOneWidget);
+  });
+
   testWidgets('bình luận: trả lời theo luồng', (tester) async {
     await _launch(tester);
     await _signIn(tester);

@@ -7,6 +7,8 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../dependency/injection.dart';
+import '../../services/auth/auth_service.dart';
 import '../../domain/entities/expense.dart';
 import '../balance/balance_screen.dart';
 import '../capture/capture_page.dart';
@@ -24,9 +26,17 @@ import '../widgets/side_slide_route.dart';
 import '../widgets/tach_mark.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.onSignOut});
+  const HomeScreen({
+    super.key,
+    required this.onSignOut,
+    required this.onAccountDeleted,
+  });
 
   final VoidCallback onSignOut;
+
+  /// Gọi sau khi tài khoản đã bị xóa trên máy chủ, để dọn máy và về màn đăng
+  /// nhập.
+  final VoidCallback onAccountDeleted;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -191,6 +201,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onSignOut: () {
             Navigator.of(context).popUntil((route) => route.isFirst);
             widget.onSignOut();
+          },
+          onDeleteAccount: () async {
+            await getIt<AuthService>().deleteAccount();
+            if (!mounted) return;
+            Navigator.of(context).popUntil((route) => route.isFirst);
+            widget.onAccountDeleted();
           },
         ),
       ),

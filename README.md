@@ -84,6 +84,11 @@ ba người trả nhiều nhất) để chia sẻ qua bảng chia sẻ của má
 tiền. Ảnh được giữ làm nháp trên máy (`lib/src/services/drafts/`), chưa gửi
 cho nhóm; màn chụp nhắc "N khoản chờ điền tiền" để mở lại và điền giá.
 
+Xóa tài khoản: mục "Xóa tài khoản" ở cuối màn Hồ sơ. Phải sòng phẳng ở mọi
+nhóm trước (cùng luật với rời nhóm). Hồ sơ, ảnh đại diện, tài khoản nhận tiền,
+khoản riêng và hũ bị xóa hẳn; khoản chi cũ trong nhóm chung được giữ cho người
+ở lại, đứng tên "Tài khoản đã xóa".
+
 Chưa có: đăng nhập bằng số điện thoại; đăng nhập Apple và Google trên
 Android; thông báo đẩy; widget trên Android. Trên máy không có camera (trình giả lập), bản debug cho chụp ảnh
 mẫu.

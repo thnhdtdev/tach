@@ -18,6 +18,16 @@ class SignInCancelled extends SignInException {
   const SignInCancelled() : super('Đã hủy đăng nhập.');
 }
 
+/// Xóa tài khoản không thành công, kèm lý do để hiện cho người dùng.
+class AccountException implements Exception {
+  const AccountException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'AccountException: $message';
+}
+
 abstract interface class AuthService {
   List<SignInMethod> get methods;
 
@@ -39,6 +49,10 @@ abstract interface class AuthService {
   Future<void> link(SignInMethod method);
 
   Future<void> signOut();
+
+  /// Xóa vĩnh viễn tài khoản đang đăng nhập rồi đăng xuất. Ném
+  /// [AccountException] nếu chưa xóa được.
+  Future<void> deleteAccount();
 }
 
 class DemoAuthService implements AuthService {
@@ -68,6 +82,9 @@ class DemoAuthService implements AuthService {
 
   @override
   Future<void> signOut() async => _signedIn = false;
+
+  @override
+  Future<void> deleteAccount() async => _signedIn = false;
 }
 
 class SupabaseAuthService implements AuthService {
@@ -165,5 +182,75 @@ class SupabaseAuthService implements AuthService {
     } on Exception {
       // Mất mạng thì phiên trên máy vẫn được xóa; coi như đã đăng xuất.
     }
+  }
+
+  @override
+  Future<void> deleteAccount() async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) return;
+
+    // File riêng phải xóa lúc còn quyền, tức trước khi tài khoản mất. Vì vậy
+    // hỏi máy chủ trước để không dọn file của một tài khoản rốt cuộc không xóa
+    // được.
+    await _deletion(() => _client.rpc<void>('ensure_account_deletable'));
+    final files = await _privateFiles(userId);
+    for (final entry in files.entries) {
+      if (entry.value.isEmpty) continue;
+      try {
+        await _client.storage.from(entry.key).remove(entry.value);
+      } on Exception {
+        // File sót lại không còn ai mở được sau khi tài khoản mất.
+      }
+    }
+    await _deletion(() => _client.rpc<void>('delete_my_account'));
+
+    for (final provider in providers) {
+      await provider.signOut();
+    }
+    try {
+      // Phiên trên máy chủ đã mất theo tài khoản, chỉ cần xóa phiên trên máy.
+      await _client.auth.signOut(scope: SignOutScope.local);
+    } on Exception {
+      // Như trên.
+    }
+  }
+
+  Future<void> _deletion(Future<void> Function() request) async {
+    try {
+      await request();
+    } on PostgrestException catch (error) {
+      throw AccountException(
+        error.message.contains('unsettled')
+            ? 'Bạn còn khoản chưa sòng phẳng trong một nhóm. Trả hoặc nhận '
+                  'đủ rồi mới xóa tài khoản được.'
+            : 'Máy chủ chưa xóa được tài khoản. Thử lại sau nhé.',
+      );
+    } on Exception {
+      throw const AccountException(_offline);
+    }
+  }
+
+  /// Ảnh đại diện và ảnh của các khoản riêng, là những file chỉ thuộc về người
+  /// này. Phải tìm trước khi xóa tài khoản, lúc còn quyền đọc.
+  Future<Map<String, List<String>>> _privateFiles(String userId) async {
+    final files = <String, List<String>>{'avatars': [], 'photos': []};
+    try {
+      final avatars = await _client.storage.from('avatars').list(path: userId);
+      files['avatars'] = [for (final f in avatars) '$userId/${f.name}'];
+
+      final personal = await _client
+          .from('groups')
+          .select('id')
+          .eq('type', 'personal')
+          .eq('created_by', userId);
+      for (final row in personal) {
+        final groupId = row['id'] as String;
+        final photos = await _client.storage.from('photos').list(path: groupId);
+        files['photos']!.addAll([for (final f in photos) '$groupId/${f.name}']);
+      }
+    } on Exception {
+      // Không liệt kê được thì bỏ qua phần dọn file.
+    }
+    return files;
   }
 }

@@ -14,9 +14,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tach/src/core/config/supabase_config.dart';
 import 'package:tach/src/core/ids/uuid.dart';
 import 'package:tach/src/datasource/supabase/supabase_group_repository.dart';
+import 'package:tach/src/domain/entities/budget.dart';
+import 'package:tach/src/datasource/supabase/supabase_budget_repository.dart';
 import 'package:tach/src/domain/entities/expense.dart';
 import 'package:tach/src/domain/entities/group.dart';
 import 'package:tach/src/domain/entities/settlement.dart';
+import 'package:tach/src/services/auth/auth_service.dart';
 import 'package:tach/src/services/photo/photo_loader.dart';
 
 class _User {
@@ -376,6 +379,224 @@ void main() {
 
       await an.repository.deleteGroup(group.id);
       expect((await an.repository.load()).groups, isEmpty);
+    },
+  );
+  test(
+    'nhóm riêng và hũ: chỉ chủ nhân thấy',
+    skip: configured
+        ? false
+        : 'Chưa truyền SUPABASE_URL và SUPABASE_PUBLISHABLE_KEY',
+    () async {
+      final an = await _User.signUp('An');
+      final minh = await _User.signUp('Minh');
+      addTearDown(() async {
+        await an.client.dispose();
+        await minh.client.dispose();
+      });
+      final me = (await an.repository.load()).me;
+
+      String invite() =>
+          newUuid().replaceAll('-', '').substring(0, 6).toUpperCase();
+      Group personal(String id, String code) => Group(
+        id: id,
+        name: 'Riêng tôi',
+        code: 'RIENGTOI',
+        type: GroupType.personal,
+        inviteCode: code,
+        createdBy: an.id,
+        members: [me],
+      );
+
+      final code = invite();
+      final mine = personal(newUuid(), code);
+      await an.repository.createGroup(mine);
+      await expectLater(
+        an.repository.createGroup(personal(newUuid(), invite())),
+        throwsA(isA<PostgrestException>()),
+        reason: 'Mỗi người chỉ có một nhóm riêng',
+      );
+      expect(
+        await minh.repository.joinGroup(code),
+        isNull,
+        reason: 'Nhóm riêng không vào được bằng mã mời',
+      );
+
+      await an.repository.addExpense(
+        mine.id,
+        Expense(
+          id: newUuid(),
+          payerId: an.id,
+          amount: 35000,
+          note: 'Phở sáng',
+          splits: {an.id: 35000},
+          createdAt: DateTime.now(),
+        ),
+      );
+      final loaded = (await an.repository.load()).groups.single;
+      expect(loaded.group.type, GroupType.personal);
+      expect(loaded.expenses.single.note, 'Phở sáng');
+      expect((await minh.repository.load()).groups, isEmpty);
+
+      final anBudgets = SupabaseBudgetRepository(an.client);
+      final minhBudgets = SupabaseBudgetRepository(minh.client);
+      final month = DateTime(2026, 11);
+      await anBudgets.save(Budget(period: month, amount: 5000000));
+      await anBudgets.save(
+        Budget(period: month, amount: 7000000, includePersonal: false),
+      );
+      await anBudgets.save(
+        Budget(period: DateTime(2026, 12), amount: 6000000, repeats: false),
+      );
+
+      final saved = await anBudgets.load()
+        ..sort((a, b) => a.period.compareTo(b.period));
+      expect(saved.map((b) => (b.period, b.amount)), [
+        (month, 7000000),
+        (DateTime(2026, 12), 6000000),
+      ]);
+      expect(saved.first.includePersonal, isFalse);
+      expect(saved.last.repeats, isFalse);
+      expect(await minhBudgets.load(), isEmpty);
+
+      // Ghi hũ dưới tên người khác thì bị từ chối.
+      await expectLater(
+        minh.client.from('budgets').insert({
+          'user_id': an.id,
+          'period': '2027-01-01',
+          'amount': 1,
+        }),
+        throwsA(isA<PostgrestException>()),
+      );
+    },
+  );
+  test(
+    'xóa tài khoản: phải sòng phẳng trước, khoản cũ còn lại cho nhóm',
+    skip: configured
+        ? false
+        : 'Chưa truyền SUPABASE_URL và SUPABASE_PUBLISHABLE_KEY',
+    () async {
+      final an = await _User.signUp('An');
+      final minh = await _User.signUp('Minh');
+      addTearDown(() async {
+        await an.client.dispose();
+        await minh.client.dispose();
+      });
+      final anId = an.id;
+      final anAuth = SupabaseAuthService(an.client);
+      final me = (await an.repository.load()).me;
+      String invite() =>
+          newUuid().replaceAll('-', '').substring(0, 6).toUpperCase();
+
+      final group = Group(
+        id: newUuid(),
+        name: 'Trọ 12',
+        code: 'TRO12',
+        type: GroupType.room,
+        inviteCode: invite(),
+        createdBy: anId,
+        members: [me],
+      );
+      await an.repository.createGroup(group);
+      await minh.repository.joinGroup(group.inviteCode);
+
+      final personal = Group(
+        id: newUuid(),
+        name: 'Riêng tôi',
+        code: 'RIENGTOI',
+        type: GroupType.personal,
+        inviteCode: invite(),
+        createdBy: anId,
+        members: [me],
+      );
+      await an.repository.createGroup(personal);
+      final photo = File('assets/images/onboarding/eggs.jpg').readAsBytesSync();
+      final private = Expense(
+        id: newUuid(),
+        payerId: anId,
+        amount: 35000,
+        note: 'Phở sáng',
+        photoBytes: photo,
+        splits: {anId: 35000},
+        createdAt: DateTime.now(),
+      );
+      await an.repository.addExpense(personal.id, private);
+      await an.repository.setAvatar(photo);
+      await SupabaseBudgetRepository(an.client)
+          .save(Budget(period: DateTime(2026, 11), amount: 5000000));
+
+      final shared = Expense(
+        id: newUuid(),
+        payerId: anId,
+        amount: 60000,
+        note: 'Rau',
+        splits: {anId: 30000, minh.id: 30000},
+        createdAt: DateTime.now(),
+      );
+      await an.repository.addExpense(group.id, shared);
+
+      // Minh còn nợ An: chưa xóa được, và không có gì bị mất.
+      await expectLater(
+        anAuth.deleteAccount(),
+        throwsA(
+          isA<AccountException>().having(
+            (e) => e.message,
+            'message',
+            contains('chưa sòng phẳng'),
+          ),
+        ),
+      );
+      expect((await an.repository.load()).groups, hasLength(2));
+
+      final settlement = Settlement(
+        id: newUuid(),
+        fromId: minh.id,
+        toId: anId,
+        amount: 30000,
+        transferCode: 'TRO12 MINH T11',
+        status: SettlementStatus.pending,
+        createdAt: DateTime.now(),
+      );
+      await minh.repository.addSettlement(group.id, settlement);
+      await an.repository.confirmSettlement(settlement.id);
+
+      await anAuth.deleteAccount();
+      expect(anAuth.isSignedIn, isFalse);
+
+      // Nhóm chung còn nguyên cho Minh, An thành người cũ không còn tên.
+      final left = (await minh.repository.load()).groups.single;
+      expect(left.group.createdBy, minh.id);
+      expect(left.group.members.map((m) => m.name), ['Minh']);
+      final gone = left.group.formerMembers.single;
+      expect(gone.id, anId);
+      expect(gone.name, 'Tài khoản đã xóa');
+      expect(gone.avatarBytes, isNull);
+      expect(gone.bank, isNull);
+      expect(left.expenses.single.payerId, anId);
+      expect(left.settlements.single.status, SettlementStatus.confirmed);
+
+      // Khoản riêng và ảnh của nó không còn ai lấy được.
+      expect(
+        await minh.photos.load('${personal.id}/${private.id}.jpg'),
+        isNull,
+      );
+
+      // Đăng nhập lại bằng phiên cũ không được nữa.
+      final again = SupabaseClient(
+        SupabaseConfig.url,
+        SupabaseConfig.publishableKey,
+        authOptions: const AuthClientOptions(
+          authFlowType: AuthFlowType.implicit,
+          autoRefreshToken: false,
+        ),
+      );
+      addTearDown(again.dispose);
+      await again.auth.signInAnonymously();
+      final fresh = await SupabaseGroupRepository(
+        again,
+        SupabasePhotoLoader(again),
+      ).load();
+      expect(fresh.me.id, isNot(anId));
+      expect(fresh.groups, isEmpty);
     },
   );
 }

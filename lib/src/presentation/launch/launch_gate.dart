@@ -3,10 +3,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../dependency/injection.dart';
 import '../../services/auth/auth_service.dart';
+import '../../services/drafts/draft_store.dart';
 import '../../services/preferences/app_preferences.dart';
 import '../auth/login_screen.dart';
 import '../auth/name_setup_screen.dart';
 import '../home/home_screen.dart';
+import '../jar/budget_cubit.dart';
 import '../ledger/ledger_cubit.dart';
 import '../onboarding/onboarding_screen.dart';
 import '../widgets/tach_mark.dart';
@@ -62,14 +64,24 @@ class _LaunchGateState extends State<LaunchGate> {
   void _enterHome() {
     setState(() => _step = _Step.home);
     context.read<LedgerCubit>().load();
+    context.read<BudgetCubit>().load();
   }
 
   Future<void> _signOut() async {
-    final cubit = context.read<LedgerCubit>();
     await _auth.signOut();
-    if (!mounted) return;
+    if (mounted) await _leaveAccount();
+  }
+
+  /// Dọn mọi thứ của tài khoản vừa đăng xuất hoặc vừa bị xóa khỏi máy rồi về
+  /// màn đăng nhập.
+  Future<void> _leaveAccount() async {
+    final cubit = context.read<LedgerCubit>();
+    final budgets = context.read<BudgetCubit>();
     cubit.reset();
-    setState(() => _step = _Step.login);
+    budgets.reset();
+    // Nháp thuộc về người vừa đăng xuất, không để lại cho tài khoản sau.
+    await getIt<DraftStore>().clear();
+    if (mounted) setState(() => _step = _Step.login);
   }
 
   @override
@@ -94,7 +106,10 @@ class _LaunchGateState extends State<LaunchGate> {
           buildWhen: (before, after) => before.needsName != after.needsName,
           builder: (context, state) => state.needsName
               ? NameSetupScreen(onSubmit: context.read<LedgerCubit>().renameMe)
-              : HomeScreen(onSignOut: _signOut),
+              : HomeScreen(
+                  onSignOut: _signOut,
+                  onAccountDeleted: _leaveAccount,
+                ),
         ),
       },
     );

@@ -10,6 +10,7 @@ import 'package:tach/src/domain/entities/group.dart';
 import 'package:tach/src/domain/repositories/group_repository.dart';
 import 'package:tach/src/services/auth/auth_service.dart';
 import 'package:tach/src/services/camera/capture_camera.dart';
+import 'package:tach/src/services/drafts/draft_store.dart';
 
 class _GuestAuth implements AuthService {
   _GuestAuth({this.signedIn = false});
@@ -17,25 +18,62 @@ class _GuestAuth implements AuthService {
   bool signedIn;
   var refuses = false;
 
+  /// Các cách đăng nhập bằng tài khoản thật đã được cấu hình.
+  var accounts = <SignInMethod>[];
+
+  /// Người dùng đóng bảng đăng nhập của Apple hoặc Google giữa chừng.
+  var userCancels = false;
+  var guest = true;
+  final signedInWith = <SignInMethod>[];
+
   @override
-  List<SignInMethod> get methods => const [SignInMethod.guest];
+  List<SignInMethod> get methods => [...accounts, SignInMethod.guest];
 
   @override
   bool get isSignedIn => signedIn;
 
   @override
-  bool get isGuest => true;
+  bool get isGuest => guest;
+
+  @override
+  List<SignInMethod> get linkMethods => guest ? accounts : const [];
+
+  @override
+  Future<void> link(SignInMethod method) async {
+    if (userCancels) throw const SignInCancelled();
+    if (refuses) {
+      throw const SignInException('Tài khoản này đã gắn với tài khoản khác.');
+    }
+    guest = false;
+  }
 
   @override
   Future<void> signIn(SignInMethod method) async {
+    if (userCancels && method != SignInMethod.guest) {
+      throw const SignInCancelled();
+    }
     if (refuses) {
       throw const SignInException('Không kết nối được máy chủ.');
     }
+    signedInWith.add(method);
+    guest = method == SignInMethod.guest;
     signedIn = true;
   }
 
   @override
   Future<void> signOut() async => signedIn = false;
+
+  var deleted = false;
+
+  /// Lý do máy chủ từ chối xóa tài khoản; `null` là xóa được.
+  String? deleteRefusal;
+
+  @override
+  Future<void> deleteAccount() async {
+    if (deleteRefusal != null) throw AccountException(deleteRefusal!);
+    deleted = true;
+    signedIn = false;
+  }
 }
 
 class _NewAccountServer extends SampleGroupRepository {
@@ -132,7 +170,9 @@ Future<void> _launch(WidgetTester tester, {bool signedIn = false}) async {
     ..unregister<GroupRepository>()
     ..registerSingleton<GroupRepository>(_server)
     ..unregister<CaptureCamera>()
-    ..registerFactory<CaptureCamera>(_NoCamera.new);
+    ..registerFactory<CaptureCamera>(_NoCamera.new)
+    ..unregister<DraftStore>()
+    ..registerSingleton<DraftStore>(MemoryDraftStore());
 }
 
 void main() {
@@ -240,4 +280,108 @@ void main() {
     expect(_auth.signedIn, isTrue);
     expect(find.text('Đà Lạt'), findsOneWidget);
   });
+
+  testWidgets(
+    'có Apple và Google: hủy giữa chừng thì không báo lỗi, đăng nhập được thì vào',
+    (tester) async {
+      await _launch(tester);
+      _auth.accounts = [SignInMethod.apple, SignInMethod.google];
+      _server.name = 'Dat';
+      await tester.pumpWidget(const TachApp());
+      await tester.pumpAndSettle();
+      expect(find.text('Tiếp tục với Apple'), findsOneWidget);
+      expect(find.text('Dùng thử không cần tài khoản'), findsOneWidget);
+      expect(find.text('Bắt đầu dùng thử'), findsNothing);
+
+      _auth.userCancels = true;
+      await tester.tap(find.text('Tiếp tục với Google'));
+      await tester.pumpAndSettle();
+      expect(_auth.signedIn, isFalse);
+      expect(find.textContaining('hủy'), findsNothing);
+      expect(find.text('Tiếp tục với Google'), findsOneWidget);
+
+      _auth.userCancels = false;
+      await tester.tap(find.text('Tiếp tục với Google'));
+      await tester.pumpAndSettle();
+      expect(_auth.signedInWith, [SignInMethod.google]);
+      expect(find.text('Bạn chưa ở nhóm nào'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Hồ sơ'));
+      await tester.pumpAndSettle();
+      expect(find.text('Giữ dữ liệu của bạn'), findsNothing);
+    },
+  );
+
+  testWidgets('tài khoản khách liên kết với Google: thẻ nhắc biến mất', (
+    tester,
+  ) async {
+    await _launch(tester, signedIn: true);
+    _auth.accounts = [SignInMethod.apple, SignInMethod.google];
+    _server.name = 'Dat';
+    await tester.pumpWidget(const TachApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Hồ sơ'));
+    await tester.pumpAndSettle();
+    expect(find.text('Giữ dữ liệu của bạn'), findsOneWidget);
+    expect(find.text('Liên kết với Apple'), findsOneWidget);
+
+    _auth.refuses = true;
+    await tester.tap(find.text('Liên kết với Google'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Tài khoản này đã gắn với tài khoản khác.'),
+      findsOneWidget,
+    );
+    expect(_auth.isGuest, isTrue);
+
+    _auth.refuses = false;
+    await tester.tap(find.text('Liên kết với Google'));
+    await tester.pumpAndSettle();
+    expect(_auth.isGuest, isFalse);
+    expect(find.text('Giữ dữ liệu của bạn'), findsNothing);
+    expect(find.textContaining('Đã liên kết'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+  });
+  testWidgets(
+    'xóa tài khoản: hỏi lại, máy chủ từ chối thì báo, xóa được thì về đăng nhập',
+    (tester) async {
+      await _launch(tester, signedIn: true);
+      _server.name = 'Dat';
+      await tester.pumpWidget(const TachApp());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Hồ sơ'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Xóa tài khoản'), 200);
+    await tester.ensureVisible(find.text('Xóa tài khoản'));
+    await tester.pumpAndSettle();
+      await tester.tap(find.text('Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      expect(find.text('Xóa tài khoản?'), findsOneWidget);
+      await tester.tap(find.text('Giữ tài khoản'));
+      await tester.pumpAndSettle();
+      expect(_auth.deleted, isFalse);
+
+      _auth.deleteRefusal = 'Máy chủ chưa xóa được tài khoản. Thử lại sau nhé.';
+      await tester.tap(find.text('Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Máy chủ chưa xóa được'), findsOneWidget);
+      expect(find.text('Hồ sơ'), findsOneWidget);
+      expect(_auth.deleted, isFalse);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      _auth.deleteRefusal = null;
+      await tester.tap(find.text('Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Xóa tài khoản'));
+      await tester.pumpAndSettle();
+      expect(_auth.deleted, isTrue);
+      expect(find.text('Hồ sơ'), findsNothing);
+      expect(find.text('Bắt đầu dùng thử'), findsOneWidget);
+    },
+  );
 }

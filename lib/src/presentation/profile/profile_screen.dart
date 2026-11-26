@@ -18,14 +18,24 @@ import '../group/join_group_sheet.dart';
 import '../ledger/ledger_cubit.dart';
 import '../widgets/info_line.dart';
 import '../widgets/member_avatar.dart';
+import '../widgets/side_slide_route.dart';
+import '../widgets/swipe_to_close.dart';
 import 'bank_account_sheet.dart';
 import 'home_widget_card.dart';
+import 'link_account_card.dart';
 import 'name_edit_sheet.dart';
 
 class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key, required this.onSignOut});
+  const ProfileScreen({
+    super.key,
+    required this.onSignOut,
+    required this.onDeleteAccount,
+  });
 
   final VoidCallback onSignOut;
+
+  /// Xóa tài khoản rồi rời màn này. Ném [AccountException] nếu chưa xóa được.
+  final Future<void> Function() onDeleteAccount;
 
   void _openSheet(BuildContext context, Widget sheet) {
     showModalBottomSheet<void>(
@@ -161,8 +171,93 @@ class ProfileScreen extends StatelessWidget {
     if (confirmed == true) onSignOut();
   }
 
+  Future<void> _deleteAccount(BuildContext context) async {
+    final state = context.read<LedgerCubit>().state;
+    final unsettled = [
+      for (final group in state.groups)
+        if (state.myNetIn(group.id) != 0) group,
+    ];
+
+    // Cùng luật với rời nhóm: sổ của nhóm phải khớp trước khi một người đi.
+    if (unsettled.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Chưa xóa tài khoản được'),
+          content: Text(
+            'Bạn còn khoản chưa sòng phẳng ở '
+            '${unsettled.map((g) => g.name).join(', ')}. '
+            'Trả hoặc nhận đủ ở các nhóm đó rồi mới xóa tài khoản được.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Đã hiểu'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Xóa tài khoản?'),
+        content: const Text(
+          'Hồ sơ, ảnh đại diện, tài khoản nhận tiền, các khoản riêng và hũ '
+          'của bạn sẽ bị xóa vĩnh viễn, và bạn rời mọi nhóm. Các khoản chi '
+          'cũ trong nhóm vẫn còn cho những người khác nhưng đứng tên "Tài '
+          'khoản đã xóa". Việc này không hoàn tác được.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Giữ tài khoản'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(foregroundColor: TachColors.danger),
+            child: const Text('Xóa tài khoản'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    // Chặn thao tác trong lúc chờ máy chủ; xóa xong thì màn này tự đóng.
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: Center(
+          child: CircularProgressIndicator(color: TachColors.mintLight),
+        ),
+      ),
+    );
+    try {
+      await onDeleteAccount();
+    } on AccountException catch (error) {
+      navigator.pop();
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    // Vuốt ngược với hướng màn đã trượt vào là quay về.
+    return SwipeToClose(
+      towardsRight: !openedFromLeft(context),
+      child: _screen(context),
+    );
+  }
+
+  Widget _screen(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final state = context.watch<LedgerCubit>().state;
     final me = state.me;
@@ -170,7 +265,7 @@ class ProfileScreen extends StatelessWidget {
     final groups = state.groups;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Hồ sơ')),
+      appBar: sideAppBar(context, title: const Text('Hồ sơ')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
@@ -218,7 +313,7 @@ class ProfileScreen extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (state.hasGroup) ...[
+              if (state.inSharedGroup) ...[
                 _QuickAction(
                   icon: Icons.person_add_alt,
                   label: 'Mời bạn',
@@ -240,6 +335,7 @@ class ProfileScreen extends StatelessWidget {
               ),
             ],
           ),
+          const LinkAccountCard(),
           if (groups.isNotEmpty) ...[
             const _Heading('Nhóm của bạn'),
             _Card(
@@ -317,8 +413,13 @@ class ProfileScreen extends StatelessWidget {
               _SettingRow(
                 icon: Icons.logout,
                 title: 'Đăng xuất',
-                danger: true,
                 onTap: () => _signOut(context),
+              ),
+              _SettingRow(
+                icon: Icons.delete_forever_outlined,
+                title: 'Xóa tài khoản',
+                danger: true,
+                onTap: () => _deleteAccount(context),
               ),
             ],
           ),
